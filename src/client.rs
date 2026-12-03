@@ -5,7 +5,7 @@ use tokio::process::Command;
 
 use crate::config::Config;
 use crate::error::Error;
-use crate::protocol::{read_message, write_message, CacheStats, Request, Response};
+use crate::protocol::{peer_uid, read_message, write_message, CacheStats, Request, Response};
 use crate::spawn::ensure_daemon_running;
 
 pub struct Client {
@@ -18,9 +18,11 @@ impl Client {
     }
 
     async fn connect(&self) -> Result<UnixStream, Error> {
-        UnixStream::connect(&self.config.socket_path)
+        let stream = UnixStream::connect(&self.config.socket_path)
             .await
-            .map_err(Error::ConnectionFailed)
+            .map_err(Error::ConnectionFailed)?;
+        validate_peer_uid(&stream)?;
+        Ok(stream)
     }
 
     async fn send_request(&self, request: Request) -> Result<Response, Error> {
@@ -134,4 +136,18 @@ impl Client {
             _ => Err(Error::Protocol("unexpected response".to_string())),
         }
     }
+}
+
+fn validate_peer_uid(stream: &UnixStream) -> Result<(), Error> {
+    let uid = peer_uid(stream).map_err(Error::ConnectionFailed)?;
+
+    let expected_uid = unsafe { libc::geteuid() };
+    if uid != expected_uid {
+        return Err(Error::Internal(format!(
+            "daemon peer uid mismatch: expected {}, got {}",
+            expected_uid, uid
+        )));
+    }
+
+    Ok(())
 }
